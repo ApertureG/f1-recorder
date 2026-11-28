@@ -1,0 +1,15 @@
+[Unit]
+Description=F1 calendar recorder
+
+[Service]
+Type=simple
+ExecStart=${arguments}
+Environment=${path}
+Restart=on-failure
+RestartSec=30s
+KillMode=mixed
+TimeoutStopSec=60s
+UMask=0077
+
+[Install]
+WantedBy=default.target

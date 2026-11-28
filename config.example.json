@@ -1,0 +1,7 @@
+{
+  "iptv_url": "",
+  "output_dir": "",
+  "calendar_url": "https://files-f1.motorsportcalendars.com/zh/f1-calendar_qualifying_sprint_gp_alarm-30.ics",
+  "pre_minutes": 15,
+  "post_minutes": 15
+}
