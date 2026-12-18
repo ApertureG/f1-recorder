@@ -209,7 +209,11 @@ def finish_previous_window(folder, state):
     if folder != archive:
         folder.rename(archive)
     note(f"原录制窗口的素材已保留为任务 {archive.name}")
-    finish(archive, state)
+    try:
+        finish(archive, state)
+    except Exception as exc:
+        exc.job_id = archive.name
+        raise
 
 
 def track(folder, event, cfg, current, stop):
@@ -274,8 +278,11 @@ def track(folder, event, cfg, current, stop):
         save(state_path, state)
         return
 
+    persisted = Event(**state["event"])
     latest = current()
-    moved = latest is None or window(latest, cfg)[0] > time.time()
+    now = time.time()
+    moved = (latest is None and now < window(persisted, cfg)[1]) or (
+        latest is not None and window(latest, cfg)[0] > now)
     if moved:
         issue(state, "赛历取消场次或将开录时间推迟，先前素材单独保存")
         # Release the canonical UID for a future showing. Keep the old take recoverable.
@@ -285,7 +292,7 @@ def track(folder, event, cfg, current, stop):
         finish_previous_window(folder, state)
         return
     if not state["partial"] and event.kind != "test" and any(folder.glob("part-*.ts")):
-        start, end = window(latest, cfg)
+        start, end = window(latest or persisted, cfg)
         try:
             seconds = media.recorded_seconds(folder)
         except (OSError, ValueError, RuntimeError):
@@ -335,7 +342,8 @@ class Scheduler:
                 with lock(folder / "job.lock"):
                     track(folder, event, self.cfg, current, self.stop)
             except Exception as exc:
-                note(f"任务 {key} 失败，已保留可恢复素材。{exc}")
+                job_id = getattr(exc, "job_id", key)
+                note(f"任务 {job_id} 失败，已保留可恢复素材。{exc}")
         thread = threading.Thread(target=worker, name=key)
         self.threads[key] = thread
         thread.start()
@@ -344,7 +352,8 @@ class Scheduler:
         self.threads = {k: t for k, t in self.threads.items() if t.is_alive()}
         due = self.recovery.copy()
         self.recovery.clear()
-        for event in (self.events or {}).values():
+        events = self.events
+        for event in (events or {}).values():
             start, end = window(event, self.cfg)
             if start <= now < end:
                 due[identifier(event.uid)] = event
@@ -356,7 +365,7 @@ class Scheduler:
                                  issues=["整个录制窗口内未能启动录制"])
                     save(folder / "state.json", state)
                     note(f"错过整个录制窗口 {event.title}，任务 {folder.name}")
-        if self.events is not None:
+        if events is not None:
             self.checked = now
             if now - self.saved_check >= 300:
                 save(self.jobs.parent / "last-check.json", now)

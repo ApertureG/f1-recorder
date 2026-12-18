@@ -81,6 +81,22 @@ class MediaTests(unittest.TestCase):
         self.assertLess(time.monotonic() - began, 1)
         self.assertTrue(any("已超时" in note for note in notes))
 
+    def test_sample_discards_unprobeable_fragment_and_retries(self):
+        calls = []
+        def flaky(url, part, deadline, stopping, note, remaining):
+            calls.append(part.name)
+            part.write_bytes(b"corrupt" if len(calls) == 1 else b"valid")
+            return len(calls) == 1
+        notes = []
+        with patch.object(media, "_record_once", flaky), patch.object(media, "RETRY_DELAY", 0), \
+                patch.object(media, "_probe", side_effect=[RuntimeError("无法读取音视频数据"), (5.0,)]):
+            missing = media.capture_sample("http://example/live", self.job, 5, lambda: False, notes.append)
+        self.assertTrue(missing)
+        self.assertEqual(calls, ["part-000001.ts", "part-000002.ts"])
+        self.assertFalse((self.job / "part-000001.ts").exists())
+        self.assertTrue((self.job / "part-000002.ts").exists())
+        self.assertTrue(any("已丢弃并重试" in line for line in notes), notes)
+
     def test_recorded_seconds_reports_only_valid_nonempty_parts(self):
         self.assertEqual(media.recorded_seconds(self.base / "missing"), 0)
         (self.job / "part-000002.ts").touch()
@@ -125,7 +141,8 @@ class MediaTests(unittest.TestCase):
             ready = self.base / f"ready-{i}"
             environment = {"PATH": str(self.base), "DIAG": diag, "READY": str(ready)}
             with self.subTest(i=i), patch.dict(os.environ, environment), \
-                    patch.object(media, "POLL", 0.02), patch.object(media, "TAIL_SILENCE", silence):
+                    patch.object(media, "POLL", 0.02), patch.object(media, "TAIL_SILENCE", silence), \
+                    patch.object(media, "STOP_QUIET", 0.5):
                 logs = []
                 deadline = time.time() + 7
                 def end():
@@ -165,6 +182,7 @@ class MediaTests(unittest.TestCase):
         media.remux(self.job, self.dest, lambda s: None)
         media.remux(self.job, self.dest, lambda s: None)
         self.assertFalse(part2.exists())
+        self.assertEqual(self.dest.stat().st_mode & 0o777, 0o644)
         duration, video, audio, formats = media._probe(self.dest)
         self.assertIn("mp4", formats)
         self.assertEqual((video[0], audio[0][0]), ("mpeg2video", "aac"))

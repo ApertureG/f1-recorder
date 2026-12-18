@@ -83,6 +83,24 @@ class CalendarTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     fetch_events("https://example.org/", Path(temp) / "missing", self.fail)
 
+    def test_quoted_colons_multiple_categories_and_duration(self):
+        ev = "\r\n".join([
+            "BEGIN:VEVENT",
+            "UID:custom-1",
+            'SUMMARY;ALTREP="https://example.org/f1:race":F1: 排位赛 (测试)',
+            "CATEGORIES:F1",
+            "CATEGORIES:排位赛",
+            'DTSTART;X-NOTE="a;b:c";TZID="Asia/Shanghai":20261129T020000',
+            "DURATION:PT1H30M",
+            "END:VEVENT",
+        ])
+        events = parse_events(calendar(ev))
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].title, "F1: 排位赛 (测试)")
+        self.assertEqual(events[0].kind, "qualifying")
+        self.assertEqual(events[0].start, datetime(2026, 11, 28, 18, tzinfo=timezone.utc).timestamp())
+        self.assertEqual(events[0].end - events[0].start, 5400)
+
 
 if __name__ == "__main__":
     unittest.main()

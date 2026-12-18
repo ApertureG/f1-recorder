@@ -162,3 +162,59 @@ class SchedulerTest(unittest.TestCase):
         cfgfile.chmod(0o644)
         with self.assertRaisesRegex(ValueError, "权限"):
             f1rec.settings(cfgfile, "run")
+
+    def test_pruned_finished_event_is_not_marked_cancelled_or_partial(self):
+        start, end = f1rec.window(self.event, self.cfg)
+        self.folder.mkdir()
+        clock = [start]
+        current = [self.event]
+        def finish_and_prune(url, job, deadline, stopping, note):
+            clock[0] = end + 1
+            current[0] = None
+            return False
+        with patch.object(f1rec.time, "time", side_effect=lambda: clock[0]), \
+                patch.object(f1rec, "capture", side_effect=finish_and_prune), \
+                patch.object(f1rec, "remux") as remux:
+            f1rec.track(self.folder, self.event, self.cfg, lambda: current[0], self.stop)
+            remux.assert_called_once()
+        self.assertTrue(self.folder.exists())
+        state = self.state(self.folder)
+        self.assertEqual(state["status"], "done")
+        self.assertFalse(state["partial"])
+        self.assertEqual(state["issues"], [])
+
+    def test_tick_snapshots_events_before_advancing_checked(self):
+        past = Event("missed-ev", "排位赛", "qualifying", self.now - 5000, self.now - 1000)
+        class RacingScheduler(f1rec.Scheduler):
+            reads = 0
+            @property
+            def events(self):
+                self.reads += 1
+                return None if self.reads == 1 else {past.uid: past}
+            @events.setter
+            def events(self, value):
+                pass
+        sched = RacingScheduler(self.cfg, self.root / "cfg.json", self.stop)
+        sched.checked = self.now - 6000
+        sched.tick(self.now)
+        self.assertEqual(sched.checked, self.now - 6000)
+        sched.tick(self.now)
+        self.assertEqual(sched.checked, self.now)
+        folder = sched.jobs / f1rec.identifier(past.uid)
+        self.assertEqual(self.state(folder)["status"], "missed")
+
+    def test_failed_archive_logs_new_archive_job_id(self):
+        logs = []
+        def drop(url, job, deadline, stopping, note):
+            self.scheduler.events = {}
+            return False
+        self.scheduler.events = {self.event.uid: self.event}
+        with patch.object(f1rec, "capture", side_effect=drop), \
+                patch.object(f1rec, "remux", side_effect=RuntimeError("disk full")), \
+                patch.object(f1rec, "note", logs.append):
+            self.scheduler.launch(self.key, self.event)
+            self.join(self.scheduler)
+        archived = [p.name for p in self.scheduler.jobs.iterdir() if p.is_dir()]
+        self.assertEqual(len(archived), 1)
+        self.assertNotEqual(archived[0], self.key)
+        self.assertTrue(any(f"任务 {archived[0]} 失败" in line for line in logs), logs)

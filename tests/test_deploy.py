@@ -43,3 +43,21 @@ class ServiceTests(unittest.TestCase):
                     deploy.macos("uninstall", config)
                 self.assertFalse(plist_file.exists())
                 self.assertEqual(commands.call_args.args[1], "bootout")
+
+    def test_macos_reinstall_waits_for_bootout_before_bootstrap(self):
+        with tempfile.TemporaryDirectory() as workspace:
+            home = Path(workspace)
+            config = home / "config.json"
+            prints = [
+                subprocess.CompletedProcess([], 0),  # initial loaded check
+                subprocess.CompletedProcess([], 0),  # still unloading after bootout
+                subprocess.CompletedProcess([], 1),  # unloaded
+            ]
+            with patch.dict(os.environ, HOME=str(home)), \
+                    patch.object(deploy, "run") as commands, \
+                    patch.object(deploy.subprocess, "run", side_effect=prints) as probe, \
+                    patch.object(deploy.time, "sleep") as sleep:
+                deploy.macos("install", config)
+            self.assertEqual(probe.call_count, 3)
+            sleep.assert_called_once()
+            self.assertEqual([c.args[1] for c in commands.call_args_list], ["bootout", "enable", "bootstrap"])

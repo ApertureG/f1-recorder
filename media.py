@@ -108,7 +108,8 @@ def _record_once(url, part, deadline, stopping, note=lambda message: None, media
                     else:
                         ending = None
                     # Give a burst already in the stdout pipe time to finish, up to 2 s.
-                    drained = ending is not None and (now - last_data >= STOP_QUIET or now - ending >= STOP_DRAIN)
+                    quiet = now - last_data >= STOP_QUIET and not select.select([proc.stdout], [], [], 0)[0]
+                    drained = ending is not None and (quiet or now - ending >= STOP_DRAIN)
                     if stalled or stopping() or drained:
                         _signal_group(proc, signal.SIGINT)
                         finishing = now
@@ -201,7 +202,12 @@ def _capture(url, job_dir, deadline, stopping, note, target):
             marker.touch()
         if target is not None:
             if part.exists():
-                acquired += _probe(part)[0]
+                try:
+                    acquired += _probe(part)[0]
+                except (RuntimeError, ValueError, OSError):
+                    part.unlink(missing_ok=True)
+                    marker.touch()
+                    note(f"{part.name} 无法读取有效媒体，已丢弃并重试")
             if acquired >= target - tolerance:
                 note(f"试录已取得 {acquired:.2f} 秒媒体")
                 break
@@ -272,16 +278,22 @@ def _publish(source, dest):
     # Native exclusive rename also supports volumes without hard links.
     libc = ctypes.CDLL(None, use_errno=True)
     if sys.platform == "darwin" and hasattr(libc, "renamex_np"):
-        rc = libc.renamex_np(os.fsencode(source), os.fsencode(dest), 4)  # RENAME_EXCL
+        fn = libc.renamex_np
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+        fn.restype = ctypes.c_int
+        rc = fn(os.fsencode(source), os.fsencode(dest), 4)  # RENAME_EXCL
     elif sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
-        rc = libc.renameat2(-100, os.fsencode(source), -100, os.fsencode(dest), 1)
+        fn = libc.renameat2
+        fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        fn.restype = ctypes.c_int
+        rc = fn(-100, os.fsencode(source), -100, os.fsencode(dest), 1)
     else:
         rc = None
     if rc == 0:
         return
     if rc is not None:
         code = ctypes.get_errno()
-        if code not in (errno.ENOSYS, errno.EINVAL, errno.ENOTSUP):
+        if code not in (errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP):
             raise OSError(code, os.strerror(code), str(dest))
     os.link(source, dest)
 
@@ -377,6 +389,8 @@ def _remux_locked(job_dir, destination, note, lock_fd):
     if ("mp4" not in formats or final_video != video or not audio_matches
             or abs(final_duration - duration) > max(1.5, len(parts) * 0.25)):
         raise RuntimeError("MP4 的轨道或时长未通过校验，已保留原始录制")
+    # Published MP4 contains no secrets; make it readable for shared media folders.
+    os.chmod(staged, 0o644)
     record = {"destination": str(dest), "output_id": _file_id(staged), "parts": source_ids}
     with staged.open("rb") as f:
         os.fsync(f.fileno())

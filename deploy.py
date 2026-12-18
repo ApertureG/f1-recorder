@@ -9,6 +9,7 @@ from string import Template
 import subprocess
 import sys
 import tempfile
+import time
 from xml.sax.saxutils import escape
 
 
@@ -96,6 +97,12 @@ def macos(action, config):
     install_unit_file(plist, content)
     if loaded:
         run(launchctl, "bootout", target)
+        limit = time.monotonic() + 5.0
+        while time.monotonic() < limit:
+            if subprocess.run([launchctl, "print", target],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+                break
+            time.sleep(0.1)
     run(launchctl, "enable", target)
     run(launchctl, "bootstrap", domain, str(plist))
 
